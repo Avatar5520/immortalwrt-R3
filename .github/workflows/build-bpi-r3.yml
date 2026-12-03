@@ -13,11 +13,17 @@ jobs:
       - name: 1. 檢出本倉庫配置
         uses: actions/checkout@v4
 
-      - name: 1.5 清理 Runner 磁碟空間 (釋放約 30GB+)
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo docker image prune --all --force || true
-          df -h
+      - name: 1.5 清理 Runner 磁碟空間 (釋放約 50GB+)
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
 
       - name: 2. 安裝 Ubuntu 編譯依賴環境
         run: |
@@ -41,21 +47,21 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: 4.5 啟用編譯工具鏈及源碼快取 (加速日後編譯 R3/R4)
+      - name: 4.5 啟用源碼下載快取
         uses: actions/cache@v4
         with:
-          path: |
-            immortalwrt/dl
-            immortalwrt/staging_dir/host*
-          key: immortalwrt-${{ github.event.inputs.immortalwrt_branch }}-${{ hashFiles('seed.config') }}
+          path: immortalwrt/dl
+          key: immortalwrt-dl-${{ github.event.inputs.immortalwrt_branch }}-${{ hashFiles('seed.config') }}
           restore-keys: |
-            immortalwrt-${{ github.event.inputs.immortalwrt_branch }}-
-            immortalwrt-
+            immortalwrt-dl-${{ github.event.inputs.immortalwrt_branch }}-
+            immortalwrt-dl-
+
 
       - name: 5. 生成動態內核通用 2.5G 光口標準補丁 (排除 GPON/EPON)
         working-directory: immortalwrt
         run: |
           cp ../seed.config .config
+          echo "CONFIG_AUTOREMOVE=y" >> .config
           make defconfig
           make target/linux/prepare V=s
           
