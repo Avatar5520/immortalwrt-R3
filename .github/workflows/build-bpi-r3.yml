@@ -13,6 +13,12 @@ jobs:
       - name: 1. 檢出本倉庫配置
         uses: actions/checkout@v4
 
+      - name: 1.5 清理 Runner 磁碟空間 (釋放約 30GB+)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force || true
+          df -h
+
       - name: 2. 安裝 Ubuntu 編譯依賴環境
         run: |
           sudo apt-get update
@@ -26,7 +32,7 @@ jobs:
 
       - name: 3. 下載 ImmortalWrt 官方源碼
         run: |
-          REPO_URL="https://github.com""/immortalwrt/immortalwrt.git"
+          REPO_URL="https://github.com"
           git clone --depth 1 --branch ${{ github.event.inputs.immortalwrt_branch }} "$REPO_URL" immortalwrt
 
       - name: 4. 更新並安裝 Feeds 套件庫
@@ -67,7 +73,6 @@ jobs:
           with open(path, "r") as f:
               content = f.read()
 
-          # 1. 使用標準宏 SFP_QUIRK_S 定義通用 2.5G 光口 Quirk（使用空字串確保指標安全）
           target_array = "static const struct sfp_quirk sfp_quirks[] = {"
           generic_quirk_def = """static const struct sfp_quirk sfp_quirk_generic_2500_optical =
           \tSFP_QUIRK_S("", "", sfp_quirk_2500basex);
@@ -77,7 +82,6 @@ jobs:
           assert target_array in content, "Target sfp_quirks array not found!"
           content = content.replace(target_array, generic_quirk_def, 1)
 
-          # 2. 精準匹配 sfp_lookup_quirk 函數（排除 GPON/EPON/ONU，僅開放光口 2.5G）
           target_lookup = """\tfor (i = 0, q = sfp_quirks; i < ARRAY_SIZE(sfp_quirks); i++, q++)
           \t\tif (sfp_match(q->vendor, id->base.vendor_name, vs) &&
           \t\t    sfp_match(q->part, id->base.vendor_pn, ps))
@@ -90,14 +94,12 @@ jobs:
           \t\t    sfp_match(q->part, id->base.vendor_pn, ps))
           \t\t\treturn q;
 
-          \t/* 排除未收錄的冷門 GPON/EPON/ONU 貓棒（使用 strnstr 防止 16 byte 無結尾字串越界） */
           \tif (strnstr(id->base.vendor_pn, "GPON", 16) ||
           \t    strnstr(id->base.vendor_pn, "EPON", 16) ||
           \t    strnstr(id->base.vendor_pn, "PON", 16) ||
           \t    strnstr(id->base.vendor_pn, "ONU", 16))
           \t\treturn NULL;
 
-          \t/* 嚴格限制只處理光口：0x07 = LC 接口, 0x01 = SC 接口（RJ45 電口 0x22 會直接跳過） */
           \tif (id->base.connector == 0x07 || id->base.connector == 0x01) {
           \t\tif (strnstr(id->base.vendor_pn, "2.5G", 16) ||
           \t\t    strnstr(id->base.vendor_pn, "2500", 16) ||
@@ -134,7 +136,21 @@ jobs:
 
       - name: 7. 開始編譯 ImmortalWrt BPI-R3 固件
         working-directory: immortalwrt
-        run: make -j$(nproc) || make -j1 V=s
+        run: |
+          if ! make -j$(nproc); then
+            echo "=== 多執行緒編譯失敗，正在以單執行緒捕獲詳細錯誤 (最後 150 行) ==="
+            make -j1 V=s > build_error.log 2>&1 || true
+            tail -n 150 build_error.log
+            df -h
+            exit 1
+          fi
+
+      - name: 7.5 失敗時上傳錯誤日誌 (方便排錯)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Build-Error-Log
+          path: immortalwrt/build_error.log
 
       - name: 8. 上傳編譯完成嘅全部固件 (Artifacts)
         uses: actions/upload-artifact@v4
