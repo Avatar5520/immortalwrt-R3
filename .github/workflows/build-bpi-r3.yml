@@ -1,4 +1,4 @@
-name: Build ImmortalWrt BPI-R3 (ETU ES8524 2.5G)
+name: Build ImmortalWrt BPI-R3 (Universal 2.5G Optical SFP)
 on:
   workflow_dispatch:
     inputs:
@@ -46,7 +46,7 @@ jobs:
             immortalwrt-${{ github.event.inputs.immortalwrt_branch }}-
             immortalwrt-
 
-      - name: 5. 生成動態內核版本 ETU ES8524 2.5G 標準補丁
+      - name: 5. 生成動態內核通用 2.5G 光口標準補丁 (排除 GPON/EPON)
         working-directory: immortalwrt
         run: |
           cp ../seed.config .config
@@ -65,45 +65,61 @@ jobs:
           import os
           path = os.environ["SFP_TARGET"]
           with open(path, "r") as f:
-              lines = f.readlines()
-          
-          out = []
-          block = []
-          in_target = False
-          inserted = False
-          
-          for line in lines:
-              if "3FE46541AA" in line and not inserted:
-                  in_target = True
-              
-              if in_target:
-                  block.append(line)
-                  out.append(line)
-                  if line.rstrip().endswith("),"):
-                      new_block = [
-                          l.replace("ALCATELLUCENT", "ETU")
-                           .replace("ALCATEL", "ETU")
-                           .replace("3FE46541AA", "ES8524-3LCD03")
-                          for l in block
-                      ]
-                      out.extend(new_block)
-                      in_target = False
-                      inserted = True
-              else:
-                  out.append(line)
-          
-          assert inserted, "找不到完整的 3FE46541AA 區塊"
+              content = f.read()
+
+          # 1. 使用標準宏 SFP_QUIRK_S 定義通用 2.5G 光口 Quirk（使用空字串確保指標安全）
+          target_array = "static const struct sfp_quirk sfp_quirks[] = {"
+          generic_quirk_def = """static const struct sfp_quirk sfp_quirk_generic_2500_optical =
+          \tSFP_QUIRK_S("", "", sfp_quirk_2500basex);
+
+          static const struct sfp_quirk sfp_quirks[] = {"""
+
+          assert target_array in content, "Target sfp_quirks array not found!"
+          content = content.replace(target_array, generic_quirk_def, 1)
+
+          # 2. 精準匹配 sfp_lookup_quirk 函數（排除 GPON/EPON/ONU，僅開放光口 2.5G）
+          target_lookup = """\tfor (i = 0, q = sfp_quirks; i < ARRAY_SIZE(sfp_quirks); i++, q++)
+          \t\tif (sfp_match(q->vendor, id->base.vendor_name, vs) &&
+          \t\t    sfp_match(q->part, id->base.vendor_pn, ps))
+          \t\t\treturn q;
+
+          \treturn NULL;"""
+
+          patched_lookup = """\tfor (i = 0, q = sfp_quirks; i < ARRAY_SIZE(sfp_quirks); i++, q++)
+          \t\tif (sfp_match(q->vendor, id->base.vendor_name, vs) &&
+          \t\t    sfp_match(q->part, id->base.vendor_pn, ps))
+          \t\t\treturn q;
+
+          \t/* 排除未收錄的冷門 GPON/EPON/ONU 貓棒（使用 strnstr 防止 16 byte 無結尾字串越界） */
+          \tif (strnstr(id->base.vendor_pn, "GPON", 16) ||
+          \t    strnstr(id->base.vendor_pn, "EPON", 16) ||
+          \t    strnstr(id->base.vendor_pn, "PON", 16) ||
+          \t    strnstr(id->base.vendor_pn, "ONU", 16))
+          \t\treturn NULL;
+
+          \t/* 嚴格限制只處理光口：0x07 = LC 接口, 0x01 = SC 接口（RJ45 電口 0x22 會直接跳過） */
+          \tif (id->base.connector == 0x07 || id->base.connector == 0x01) {
+          \t\tif (strnstr(id->base.vendor_pn, "2.5G", 16) ||
+          \t\t    strnstr(id->base.vendor_pn, "2500", 16) ||
+          \t\t    (id->base.br_nominal >= 25 && id->base.br_nominal <= 32))
+          \t\t\treturn &sfp_quirk_generic_2500_optical;
+          \t}
+
+          \treturn NULL;"""
+
+          assert target_lookup in content, "Target sfp_lookup_quirk not found!"
+          content = content.replace(target_lookup, patched_lookup, 1)
+
           with open(path, "w") as f:
-              f.writelines(out)
+              f.write(content)
           '
           
           mkdir -p "target/linux/generic/hack-$KVER"
-          (cd "$LINUX_DIR" && diff -u --label "a/$SFP_REL" --label "b/$SFP_REL" "$SFP_REL.orig" "$SFP_REL" || true) > "target/linux/generic/hack-$KVER/999-sfp-etu-es8524.patch"
+          (cd "$LINUX_DIR" && diff -u --label "a/$SFP_REL" --label "b/$SFP_REL" "$SFP_REL.orig" "$SFP_REL" || true) > "target/linux/generic/hack-$KVER/999-sfp-generic-2500-optical.patch"
           rm -f "$LINUX_DIR/$SFP_REL.orig"
 
           echo "=== 驗證生成的 Patch 內容 ==="
-          cat "target/linux/generic/hack-$KVER/999-sfp-etu-es8524.patch"
-
+          cat "target/linux/generic/hack-$KVER/999-sfp-generic-2500-optical.patch"
 
       - name: 5.5 配置開機自動修復 APK 軟件源
         working-directory: immortalwrt
@@ -111,7 +127,6 @@ jobs:
           mkdir -p files/etc/uci-defaults
           printf '#!/bin/sh\nsed -i "s|mirrors.vsean.net/immortalwrt|downloads.immortalwrt.org|g" /etc/apk/repositories.d/*.list 2>/dev/null || true\nsed -i "s|mirrors.vsean.net/openwrt|downloads.immortalwrt.org|g" /etc/apk/repositories.d/*.list 2>/dev/null || true\nsed -i "/\/video\/packages\.adb/s/^/#/" /etc/apk/repositories.d/*.list 2>/dev/null || true\nexit 0\n' > files/etc/uci-defaults/99-fix-apk-repo
           chmod +x files/etc/uci-defaults/99-fix-apk-repo
-
 
       - name: 6. 下載所有套件源碼包
         working-directory: immortalwrt
@@ -121,11 +136,14 @@ jobs:
         working-directory: immortalwrt
         run: make -j$(nproc) || make -j1 V=s
 
-      - name: 8. 上傳編譯完成嘅固件 (Artifacts)
+      - name: 8. 上傳編譯完成嘅全部固件 (Artifacts)
         uses: actions/upload-artifact@v4
         with:
-          name: ImmortalWrt-${{ github.event.inputs.immortalwrt_branch }}-BPI-R3-ES8524
-          path: immortalwrt/bin/targets/mediatek/filogic/*bananapi_bpi-r3*sysupgrade*
+          name: ImmortalWrt-${{ github.event.inputs.immortalwrt_branch }}-BPI-R3-Full-Firmware
+          path: |
+            immortalwrt/bin/targets/mediatek/filogic/*bananapi_bpi-r3*
+            immortalwrt/bin/targets/mediatek/filogic/*.buildinfo
+            immortalwrt/bin/targets/mediatek/filogic/sha256sums
 
       - name: 9. 上傳全部內核模組及套件離線包 (Packages)
         uses: actions/upload-artifact@v4
