@@ -37,10 +37,10 @@ jobs:
           texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev
 
       - name: 3. 下載 ImmortalWrt 官方源碼
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          OWNER="immortalwrt"
-          REPO="immortalwrt"
-          git clone --depth 1 --branch ${{ github.event.inputs.immortalwrt_branch }} "https://github.com{OWNER}/${REPO}.git" immortalwrt
+          gh repo clone immortalwrt/immortalwrt immortalwrt -- --depth 1 --branch ${{ github.event.inputs.immortalwrt_branch }}
 
 
       - name: 4. 更新並安裝 Feeds 套件庫
