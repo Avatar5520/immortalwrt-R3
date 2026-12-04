@@ -38,8 +38,10 @@ jobs:
 
       - name: 3. 下載 ImmortalWrt 官方源碼
         run: |
-          REPO_URL="https://github.com"
-          git clone --depth 1 --branch ${{ github.event.inputs.immortalwrt_branch }} "$REPO_URL" immortalwrt
+          OWNER="immortalwrt"
+          REPO="immortalwrt"
+          git clone --depth 1 --branch ${{ github.event.inputs.immortalwrt_branch }} "https://github.com{OWNER}/${REPO}.git" immortalwrt
+
 
       - name: 4. 更新並安裝 Feeds 套件庫
         working-directory: immortalwrt
