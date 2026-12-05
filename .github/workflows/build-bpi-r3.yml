@@ -131,6 +131,27 @@ jobs:
           echo "=== 驗證生成的 Patch 內容 ==="
           cat "target/linux/generic/hack-$KVER/999-sfp-generic-2500-optical.patch"
 
+          # === 修復 BPI-R3 6.12 內核 gpio-keys reset 腳與 PCIe pcie_clk (GPIO_4) 衝突 ===
+          DTS_REL="arch/arm64/boot/dts/mediatek/mt7986a-bananapi-bpi-r3.dts"
+          if [ -f "$LINUX_DIR/$DTS_REL" ]; then
+            cp "$LINUX_DIR/$DTS_REL" "$LINUX_DIR/$DTS_REL.orig"
+            DTS_TARGET="$LINUX_DIR/$DTS_REL" python3 -c '
+          import os, re
+          path = os.environ["DTS_TARGET"]
+          with open(path, "r") as f:
+              content = f.read()
+          content = re.sub(r"\n\s*reset\s*\{[^}]*KEY_RESTART[^}]*\};", "", content)
+          content = content.replace("&pcie {", "&pcie {\n\tmax-link-speed = <2>;", 1)
+          with open(path, "w") as f:
+              f.write(content)
+          '
+            (cd "$LINUX_DIR" && diff -u --label "a/$DTS_REL" --label "b/$DTS_REL" "$DTS_REL.orig" "$DTS_REL" || true) > "target/linux/generic/hack-$KVER/998-bpi-r3-fix-pcie-clk.patch"
+            rm -f "$LINUX_DIR/$DTS_REL.orig"
+            echo "=== 驗證生成的 BPI-R3 PCIe 修復 Patch ==="
+            cat "target/linux/generic/hack-$KVER/998-bpi-r3-fix-pcie-clk.patch"
+          fi
+
+
       - name: 5.5 配置開機自動修復 APK 軟件源
         working-directory: immortalwrt
         run: |
