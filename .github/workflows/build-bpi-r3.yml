@@ -57,6 +57,14 @@ jobs:
           restore-keys: |
             immortalwrt-dl-${{ github.event.inputs.immortalwrt_branch }}-
             immortalwrt-dl-
+      - name: 4.6 啟用 ccache 編譯快取 (大幅縮短編譯時間)
+        uses: actions/cache@v4
+        with:
+          path: immortalwrt/.ccache
+          key: immortalwrt-ccache-${{ github.event.inputs.immortalwrt_branch }}-${{ github.run_id }}
+          restore-keys: |
+            immortalwrt-ccache-${{ github.event.inputs.immortalwrt_branch }}-
+            immortalwrt-ccache-
 
 
       - name: 5. 生成動態內核通用 2.5G 光口標準補丁 (排除 GPON/EPON)
