@@ -6,6 +6,7 @@ on:
         description: 'ImmortalWrt 分支或版本標籤 (例如 v25.12.2 或 openwrt-25.12)'
         required: true
         default: 'v25.12.2'
+
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -24,7 +25,6 @@ jobs:
           docker-images: true
           swap-storage: true
 
-
       - name: 2. 安裝 Ubuntu 編譯依賴環境
         run: |
           sudo apt-get update
@@ -42,7 +42,6 @@ jobs:
         run: |
           gh repo clone immortalwrt/immortalwrt immortalwrt -- --depth 1 --branch ${{ github.event.inputs.immortalwrt_branch }}
 
-
       - name: 4. 更新並安裝 Feeds 套件庫
         working-directory: immortalwrt
         run: |
@@ -57,6 +56,7 @@ jobs:
           restore-keys: |
             immortalwrt-dl-${{ github.event.inputs.immortalwrt_branch }}-
             immortalwrt-dl-
+
       - name: 4.6 啟用 ccache 編譯快取 (大幅縮短編譯時間)
         uses: actions/cache@v4
         with:
@@ -66,13 +66,15 @@ jobs:
             immortalwrt-ccache-${{ github.event.inputs.immortalwrt_branch }}-
             immortalwrt-ccache-
 
-
       - name: 5. 生成動態內核通用 2.5G 光口標準補丁 (排除 GPON/EPON)
         working-directory: immortalwrt
         run: |
           cp ../seed.config .config
           echo "CONFIG_AUTOREMOVE=y" >> .config
+          echo "CONFIG_CCACHE=y" >> .config
           make defconfig
+          echo "=== 確認 ccache 設定狀態 ==="
+          grep -i "CCACHE" .config || true
           make target/linux/prepare V=s
           
           SFP_FULL=$(find build_dir/target-* -path "*/linux-[0-9]*/drivers/net/phy/sfp.c" | head -n 1)
@@ -88,46 +90,35 @@ jobs:
           path = os.environ["SFP_TARGET"]
           with open(path, "r") as f:
               content = f.read()
-
           target_array = "static const struct sfp_quirk sfp_quirks[] = {"
           generic_quirk_def = """static const struct sfp_quirk sfp_quirk_generic_2500_optical =
           \tSFP_QUIRK_S("", "", sfp_quirk_2500basex);
-
           static const struct sfp_quirk sfp_quirks[] = {"""
-
           assert target_array in content, "Target sfp_quirks array not found!"
           content = content.replace(target_array, generic_quirk_def, 1)
-
           target_lookup = """\tfor (i = 0, q = sfp_quirks; i < ARRAY_SIZE(sfp_quirks); i++, q++)
           \t\tif (sfp_match(q->vendor, id->base.vendor_name, vs) &&
           \t\t    sfp_match(q->part, id->base.vendor_pn, ps))
           \t\t\treturn q;
-
           \treturn NULL;"""
-
           patched_lookup = """\tfor (i = 0, q = sfp_quirks; i < ARRAY_SIZE(sfp_quirks); i++, q++)
           \t\tif (sfp_match(q->vendor, id->base.vendor_name, vs) &&
           \t\t    sfp_match(q->part, id->base.vendor_pn, ps))
           \t\t\treturn q;
-
           \tif (strnstr(id->base.vendor_pn, "GPON", 16) ||
           \t    strnstr(id->base.vendor_pn, "EPON", 16) ||
           \t    strnstr(id->base.vendor_pn, "PON", 16) ||
           \t    strnstr(id->base.vendor_pn, "ONU", 16))
           \t\treturn NULL;
-
           \tif (id->base.connector == 0x07 || id->base.connector == 0x01) {
           \t\tif (strnstr(id->base.vendor_pn, "2.5G", 16) ||
           \t\t    strnstr(id->base.vendor_pn, "2500", 16) ||
           \t\t    (id->base.br_nominal >= 25 && id->base.br_nominal <= 32))
           \t\t\treturn &sfp_quirk_generic_2500_optical;
           \t}
-
           \treturn NULL;"""
-
           assert target_lookup in content, "Target sfp_lookup_quirk not found!"
           content = content.replace(target_lookup, patched_lookup, 1)
-
           with open(path, "w") as f:
               f.write(content)
           '
@@ -135,7 +126,6 @@ jobs:
           mkdir -p "target/linux/generic/hack-$KVER"
           (cd "$LINUX_DIR" && diff -u --label "a/$SFP_REL" --label "b/$SFP_REL" "$SFP_REL.orig" "$SFP_REL" || true) > "target/linux/generic/hack-$KVER/999-sfp-generic-2500-optical.patch"
           rm -f "$LINUX_DIR/$SFP_REL.orig"
-
           echo "=== 驗證生成的 Patch 內容 ==="
           cat "target/linux/generic/hack-$KVER/999-sfp-generic-2500-optical.patch"
 
@@ -159,7 +149,6 @@ jobs:
             cat "target/linux/generic/hack-$KVER/998-bpi-r3-fix-pcie-clk.patch"
           fi
 
-
       - name: 5.5 配置開機自動修復 APK 軟件源
         working-directory: immortalwrt
         run: |
@@ -171,14 +160,28 @@ jobs:
         working-directory: immortalwrt
         run: make download -j$(nproc)
 
-      - name: 7. 開始編譯 ImmortalWrt BPI-R3 固件
+      - name: 7. 開始編譯 ImmortalWrt BPI-R3 固件 (含 290 分鐘斷點快取保護)
         working-directory: immortalwrt
         run: |
-          if ! make -j$(nproc); then
-            echo "=== 多執行緒編譯失敗，正在以單執行緒捕獲詳細錯誤 (最後 150 行) ==="
-            make -j1 V=s > build_error.log 2>&1 || true
+          set +e
+          timeout 290m make -j$(nproc)
+          EXIT_CODE=$?
+          set -e
+
+          echo "=== 顯示 ccache 統計與剩餘磁碟空間 ==="
+          ./staging_dir/host/bin/ccache -s 2>/dev/null || ccache -s || true
+          df -h
+
+          if [ $EXIT_CODE -eq 124 ]; then
+            echo "================================================================="
+            echo "=== 已達到 290 分鐘安全上限！主動停止以將已編譯成果存入 ccache ==="
+            echo "=== 請待此任務綠燈結束並完成 Save Cache 後，再次手動執行即可 ==="
+            echo "================================================================="
+            exit 0
+          elif [ $EXIT_CODE -ne 0 ]; then
+            echo "=== 多執行緒編譯失敗，正在以單執行緒捕獲詳細錯誤 (限時 15 分鐘) ==="
+            timeout 15m make -j1 V=s > build_error.log 2>&1 || true
             tail -n 150 build_error.log
-            df -h
             exit 1
           fi
 
@@ -190,6 +193,7 @@ jobs:
           path: immortalwrt/build_error.log
 
       - name: 8. 上傳編譯完成嘅全部固件 (Artifacts)
+        if: success() && hashFiles('immortalwrt/bin/targets/mediatek/filogic/*bananapi_bpi-r3*') != ''
         uses: actions/upload-artifact@v4
         with:
           name: ImmortalWrt-${{ github.event.inputs.immortalwrt_branch }}-BPI-R3-Full-Firmware
@@ -199,6 +203,7 @@ jobs:
             immortalwrt/bin/targets/mediatek/filogic/sha256sums
 
       - name: 9. 上傳全部內核模組及套件離線包 (Packages)
+        if: success() && hashFiles('immortalwrt/bin/targets/mediatek/filogic/*bananapi_bpi-r3*') != ''
         uses: actions/upload-artifact@v4
         with:
           name: ImmortalWrt-${{ github.event.inputs.immortalwrt_branch }}-Packages-Kmods
