@@ -86,42 +86,47 @@ jobs:
           cp "$LINUX_DIR/$SFP_REL" "$LINUX_DIR/$SFP_REL.orig"
           
           SFP_TARGET="$LINUX_DIR/$SFP_REL" python3 -c '
-          import os
+          import os, re
           path = os.environ["SFP_TARGET"]
           with open(path, "r") as f:
               content = f.read()
+
           target_array = "static const struct sfp_quirk sfp_quirks[] = {"
           generic_quirk_def = """static const struct sfp_quirk sfp_quirk_generic_2500_optical =
           \tSFP_QUIRK_S("", "", sfp_quirk_2500basex);
+
           static const struct sfp_quirk sfp_quirks[] = {"""
           assert target_array in content, "Target sfp_quirks array not found!"
           content = content.replace(target_array, generic_quirk_def, 1)
-          target_lookup = """\tfor (i = 0, q = sfp_quirks; i < ARRAY_SIZE(sfp_quirks); i++, q++)
-          \t\tif (sfp_match(q->vendor, id->base.vendor_name, vs) &&
-          \t\t    sfp_match(q->part, id->base.vendor_pn, ps))
-          \t\t\treturn q;
-          \treturn NULL;"""
-          patched_lookup = """\tfor (i = 0, q = sfp_quirks; i < ARRAY_SIZE(sfp_quirks); i++, q++)
-          \t\tif (sfp_match(q->vendor, id->base.vendor_name, vs) &&
-          \t\t    sfp_match(q->part, id->base.vendor_pn, ps))
-          \t\t\treturn q;
+
+          # 使用正則彈性匹配 sfp_lookup_quirk 函數結尾的 return NULL;
+          pattern = re.compile(
+              r"(static\s+const\s+struct\s+sfp_quirk\s*\*\s*sfp_lookup_quirk\s*\([^)]*\)\s*\{[\s\S]*?)(\n\s*return\s+NULL;\s*\n\})",
+              re.MULTILINE
+          )
+
+          custom_logic = """
+
           \tif (strnstr(id->base.vendor_pn, "GPON", 16) ||
           \t    strnstr(id->base.vendor_pn, "EPON", 16) ||
           \t    strnstr(id->base.vendor_pn, "PON", 16) ||
           \t    strnstr(id->base.vendor_pn, "ONU", 16))
           \t\treturn NULL;
+
           \tif (id->base.connector == 0x07 || id->base.connector == 0x01) {
           \t\tif (strnstr(id->base.vendor_pn, "2.5G", 16) ||
           \t\t    strnstr(id->base.vendor_pn, "2500", 16) ||
           \t\t    (id->base.br_nominal >= 25 && id->base.br_nominal <= 32))
           \t\t\treturn &sfp_quirk_generic_2500_optical;
-          \t}
-          \treturn NULL;"""
-          assert target_lookup in content, "Target sfp_lookup_quirk not found!"
-          content = content.replace(target_lookup, patched_lookup, 1)
+          \t}"""
+
+          new_content, count = pattern.subn(r"\1" + custom_logic + r"\2", content, count=1)
+          assert count == 1, "Target sfp_lookup_quirk function not found!"
+
           with open(path, "w") as f:
-              f.write(content)
+              f.write(new_content)
           '
+
           
           mkdir -p "target/linux/generic/hack-$KVER"
           (cd "$LINUX_DIR" && diff -u --label "a/$SFP_REL" --label "b/$SFP_REL" "$SFP_REL.orig" "$SFP_REL" || true) > "target/linux/generic/hack-$KVER/999-sfp-generic-2500-optical.patch"
