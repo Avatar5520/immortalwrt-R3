@@ -170,6 +170,7 @@ jobs:
         working-directory: immortalwrt
         run: |
           set +e
+          export CCACHE_DIR="$HOME/.ccache"
           timeout 290m make -j$(nproc)
           EXIT_CODE=$?
           set -e
